@@ -3,7 +3,7 @@
 重建「产品资料中心」页面里的文档列表区块。
 
 - 扫描 pdf/ 下的所有 PDF，只重写 index.html 中 <!-- DOCS:START --> 与 <!-- DOCS:END -->
-  之间的内容；样式、logo、微信预览逻辑等其余部分原样保留，页面外观不变。
+  之间的内容；样式、logo、微信提示等其余部分原样保留，页面外观不变。
 - 既可以在本地手动运行，也由 .github/workflows/update-docs.yml 在 push 到 pdf/ 时自动调用。
 
 日期规则（依次降级）：
@@ -54,8 +54,7 @@ COVER_W = 220   # 封面渲染宽度：显示约 92px，2 倍屏够用，体积�
 COVER_Q = 72    # WebP 质量
 SKIP_PREFIX = ("_", ".")
 
-# PDF 已迁移到阿里云 OSS（国内对象存储，解决 github.io 国内链路慢），
-# 生成的链接指向 OSS 公共读地址；文件名按 UTF-8 百分号编码。
+# 首选随页面一起部署的 PDF。OSS 只作备用直链，无需跨域读取。
 OSS_BASE = "https://fbq-docs-2026.oss-cn-shanghai.aliyuncs.com/pdf/"
 
 META_CANDIDATES = (
@@ -373,8 +372,9 @@ def render_body(entries, with_cover=True):
     for index, entry in enumerate(entries):
         if index:
             lines.append("")
-        href = OSS_BASE + urllib.parse.quote(entry["rel"])
-        href_attr = esc_attr(href)
+        encoded_path = urllib.parse.quote(entry["rel"])
+        href_attr = esc_attr("pdf/" + encoded_path)
+        backup_attr = esc_attr(OSS_BASE + encoded_path)
         # 磁盘上是原文件名，另存到本地时用页面标题命名
         download_name = re.sub(r'[\\/:*?"<>|]', "-", entry["title"]).strip() or entry["path"].stem
         if not download_name.lower().endswith(".pdf"):
@@ -399,13 +399,10 @@ def render_body(entries, with_cover=True):
             meta += " · %d 页" % pages
         date_line = date_text(entry["date"]) + " · " + meta
 
-        # 整张卡片即下载入口：无按钮，点击卡片任意位置即下载；
-        # data-pdf 指向 OSS 地址，data-name 为保存文件名。
+        # 主链接铺满卡片，备用链接单独点击。两者在禁用脚本时也能使用。
         lines.extend(
             [
-                '   <article class="document-card" data-pdf="%s" data-name="%s" '
-                'role="button" tabindex="0" aria-label="%s">'
-                % (href_attr, name_attr, card_label),
+                '   <article class="document-card">',
                 thumb,
                 '    <div class="document-info">',
                 '     <div class="info-top">',
@@ -413,6 +410,12 @@ def render_body(entries, with_cover=True):
                 '      <p class="document-subtitle">%s</p>' % esc(entry_subtitle(entry)),
                 "     </div>",
                 '     <p class="document-date">%s</p>' % esc(date_line),
+                '     <div class="download-options">',
+                '      <a class="download-link" href="%s" download="%s" aria-label="%s">下载 PDF</a>'
+                % (href_attr, name_attr, card_label),
+                '      <a class="backup-link" href="%s" referrerpolicy="no-referrer" aria-label="备用%s">备用下载</a>'
+                % (backup_attr, card_label),
+                '     </div>',
                 "    </div>",
                 "   </article>",
             ]
