@@ -25,6 +25,7 @@
 """
 
 import base64
+import hashlib
 import io
 import json
 import re
@@ -50,8 +51,9 @@ INDEX = ROOT / "index.html"
 START = "<!-- DOCS:START -->"
 END = "<!-- DOCS:END -->"
 
-COVER_W = 220   # 封面渲染宽度：显示约 92px，2 倍屏够用，体积小可直接内嵌
-COVER_Q = 72    # WebP 质量
+COVER_W = 1080  # 目录缩略图和阅读器首屏复用同一张内嵌封面
+PAGE_W = 1440
+COVER_Q = 82    # WebP 质量
 SKIP_PREFIX = ("_", ".")
 
 # 默认用阿里云 OSS 原生直链（服务器返回 attachment），不经 XHR 或 Blob。
@@ -360,7 +362,39 @@ def cover_data_uri(pdf_path):
         return None
 
 
-def render_body(entries, with_cover=True):
+def prepare_reader(entry, write_pages):
+    """首页随目录送达。后续页按内容版本分目录，在 Pages 构建中生成，无需提交位图。"""
+    if pymupdf is None or Image is None:
+        raise RuntimeError("在线阅读需要 PyMuPDF 与 Pillow，请先安装构建依赖。")
+    digest = hashlib.sha256()
+    digest.update(("reader-v1-%d/" % PAGE_W + entry["rel"]).encode("utf-8"))
+    with entry["path"].open("rb") as pdf:
+        for chunk in iter(lambda: pdf.read(1024 * 1024), b""):
+            digest.update(chunk)
+    key = digest.hexdigest()[:16]
+    folder = ROOT / "preview" / key
+    if write_pages:
+        folder.mkdir(parents=True, exist_ok=True)
+    heights = []
+    with pymupdf.open(str(entry["path"])) as doc:
+        for number, page in enumerate(doc, 1):
+            zoom = min(PAGE_W / page.rect.width, 3000 / page.rect.height)
+            heights.append(round(100 * page.rect.height / page.rect.width, 3))
+            target = folder / ("%d.webp" % number)
+            if not write_pages or target.is_file():
+                continue
+            pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+            with Image.frombytes("RGB", (pix.width, pix.height), pix.samples) as image:
+                tmp = target.with_suffix(".part")
+                image.save(tmp, "WEBP", quality=87, method=2)
+                tmp.replace(target)
+    if not heights:
+        raise ValueError("空文档 " + entry["rel"])
+    ratios = heights[:1] if len(set(heights)) == 1 else heights
+    return key, len(heights), ",".join(map(str, ratios))
+
+
+def render_body(entries, with_cover=True, write_pages=False):
     if not entries:
         return ['  <p class="empty">pdf 文件夹里还没有 PDF 文件。放入文件后这里会自动出现文档卡片。</p>']
 
@@ -381,7 +415,8 @@ def render_body(entries, with_cover=True):
         if not download_name.lower().endswith(".pdf"):
             download_name += ".pdf"
         name_attr = esc_attr(download_name)
-        card_label = esc_attr("下载 " + entry["title"])
+        card_label = esc_attr("在线阅读 " + entry["title"])
+        key, pages, ratios = prepare_reader(entry, write_pages)
 
         cover = cover_data_uri(entry["path"]) if with_cover else None
         if cover is not None:
@@ -395,15 +430,16 @@ def render_body(entries, with_cover=True):
 
         # 体积与页数：让用户点开前就知道等待成本，与日期合并在同一行
         meta = size_text(entry["path"].stat().st_size)
-        pages = page_count(entry.get("doc") or pdf_doc(entry["path"]))
         if pages:
             meta += " · %d 页" % pages
         date_line = date_text(entry["date"]) + " · " + meta
 
-        # 主链接铺满卡片，备用链接单独点击。两者在禁用脚本时也能使用。
+        # 整张卡片只有一个阅读目标，PDF 链接只用于阅读器里的显式下载。
         lines.extend(
             [
-                '   <article class="document-card">',
+                '   <a class="document-card" href="#read-%s" aria-label="%s" '
+                'data-pages="%d" data-ratios="%s" data-oss="%s" data-pdf="%s" data-name="%s">'
+                % (key, card_label, pages, ratios, oss_attr, local_attr, name_attr),
                 thumb,
                 '    <div class="document-info">',
                 '     <div class="info-top">',
@@ -411,14 +447,9 @@ def render_body(entries, with_cover=True):
                 '      <p class="document-subtitle">%s</p>' % esc(entry_subtitle(entry)),
                 "     </div>",
                 '     <p class="document-date">%s</p>' % esc(date_line),
-                '     <div class="download-options">',
-                '      <a class="download-link" href="%s" referrerpolicy="no-referrer" aria-label="%s">阿里云下载</a>'
-                % (oss_attr, card_label),
-                '      <a class="backup-link" href="%s" download="%s" aria-label="备用%s">备用下载</a>'
-                % (local_attr, name_attr, card_label),
-                '     </div>',
+                '     <span class="read-label">在线阅读</span>',
                 "    </div>",
-                "   </article>",
+                "   </a>",
             ]
         )
 
@@ -458,8 +489,9 @@ def main(argv):
         return 1
 
     if pymupdf is None or Image is None:
-        print("[WARN] 缺 PyMuPDF / Pillow，本次不生成封面，卡片会退回 PDF 图标。")
+        print("[ERROR] 缺 PyMuPDF / Pillow，无法生成在线阅读页。")
         print("       安装：python -m pip install pymupdf pillow")
+        return 1
 
     entries = build_entries(scan_pdfs(), load_meta())
     html, crlf = read_index()
@@ -469,7 +501,7 @@ def main(argv):
               % (START, END, html.count(START), html.count(END)))
         return 1
 
-    body = "\n".join(render_body(entries, with_cover))
+    body = "\n".join(render_body(entries, with_cover, write_pages=not check_only and not out_path))
     pattern = re.compile(re.escape(START) + r".*?" + re.escape(END), re.S)
     new_html = pattern.sub(lambda _m: START + "\n" + body + "\n  " + END, html, count=1)
 
