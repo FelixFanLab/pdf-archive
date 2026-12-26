@@ -54,7 +54,8 @@ COVER_W = 220   # 封面渲染宽度：显示约 92px，2 倍屏够用，体积�
 COVER_Q = 72    # WebP 质量
 SKIP_PREFIX = ("_", ".")
 
-# 首选随页面一起部署的 PDF。OSS 只作备用直链，无需跨域读取。
+# 默认用阿里云 OSS 原生直链（服务器返回 attachment），不经 XHR 或 Blob。
+# 同步上传到 OSS 的 pdf/ 路径；随页面部署的 PDF 作为备用。
 OSS_BASE = "https://fbq-docs-2026.oss-cn-shanghai.aliyuncs.com/pdf/"
 
 META_CANDIDATES = (
@@ -373,8 +374,8 @@ def render_body(entries, with_cover=True):
         if index:
             lines.append("")
         encoded_path = urllib.parse.quote(entry["rel"])
-        href_attr = esc_attr("pdf/" + encoded_path)
-        backup_attr = esc_attr(OSS_BASE + encoded_path)
+        local_attr = esc_attr("pdf/" + encoded_path)
+        oss_attr = esc_attr(OSS_BASE + encoded_path)
         # 磁盘上是原文件名，另存到本地时用页面标题命名
         download_name = re.sub(r'[\\/:*?"<>|]', "-", entry["title"]).strip() or entry["path"].stem
         if not download_name.lower().endswith(".pdf"):
@@ -411,10 +412,10 @@ def render_body(entries, with_cover=True):
                 "     </div>",
                 '     <p class="document-date">%s</p>' % esc(date_line),
                 '     <div class="download-options">',
-                '      <a class="download-link" href="%s" download="%s" aria-label="%s">下载 PDF</a>'
-                % (href_attr, name_attr, card_label),
-                '      <a class="backup-link" href="%s" referrerpolicy="no-referrer" aria-label="备用%s">备用下载</a>'
-                % (backup_attr, card_label),
+                '      <a class="download-link" href="%s" referrerpolicy="no-referrer" aria-label="%s">阿里云下载</a>'
+                % (oss_attr, card_label),
+                '      <a class="backup-link" href="%s" download="%s" aria-label="备用%s">备用下载</a>'
+                % (local_attr, name_attr, card_label),
                 '     </div>',
                 "    </div>",
                 "   </article>",
